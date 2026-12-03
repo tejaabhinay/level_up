@@ -1,122 +1,135 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { FaGithub, FaLinkedin, FaCode, FaFire, FaTerminal, FaCommentDots } from "react-icons/fa";
 import { MdCheckCircle, MdChevronRight } from "react-icons/md";
-import api from "../api";
+import api, { errorMessage } from "../api";
+import { useAuth, useSocket } from "../context/hooks";
 import NotificationBell from "../components/NotificationBell";
 
-const getAvailabilityGreeting = (availability) => {
-  switch (availability) {
-    case "hackathon":
-      return "Hi fellow hackathon participants 👋";
-    case "research":
-      return "Hi fellow researchers 🔬";
-    case "project":
-      return "Hi project builders 🛠️";
-    case "quiz":
-      return "Hi quiz enthusiasts 🧠";
-    default:
-      return "Hi collaborators 👋";
-  }
+const GREETINGS = {
+  hackathon: "Hi fellow hackathon participants 👋",
+  research: "Hi fellow researchers 🔬",
+  project: "Hi project builders 🛠️",
+  quiz: "Hi quiz enthusiasts 🧠",
 };
 
-function Matches({ socket }) {
-  const [sentRequests, setSentRequests] = useState([]);
+const initials = (name = "") =>
+  name
+    .split(" ")
+    .filter(Boolean)
+    .map((n) => n[0])
+    .slice(0, 2)
+    .join("")
+    .toUpperCase() || "?";
+
+function Matches() {
+  const { user, logout } = useAuth();
+  const socket = useSocket();
+  const navigate = useNavigate();
+
   const [matches, setMatches] = useState([]);
-  const [conversationsByUser, setConversationsByUser] = useState({});
   const [loading, setLoading] = useState(true);
-  const user = JSON.parse(localStorage.getItem("user"));
+  const [loadError, setLoadError] = useState("");
+  const [pending, setPending] = useState({}); // userId -> true while sending
+  const [cardErrors, setCardErrors] = useState({}); // userId -> message
+
+  const loadMatches = useCallback(async () => {
+    try {
+      const res = await api.get("/match");
+      setMatches(res.data);
+      setLoadError("");
+    } catch (err) {
+      setLoadError(errorMessage(err, "Couldn't load your matches."));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    const fetchMatches = async () => {
-      try {
-        const res = await api.get(`/match/${user._id}`);
-        setMatches(res.data);
-      } catch (err) {
-        console.error("Error fetching matches", err);
-      } finally {
-        setLoading(false);
-      }
-    };
-    if (user?._id) fetchMatches();
-  }, [user]);
+    loadMatches();
+  }, [loadMatches]);
 
+  // A request or an acceptance changes who you can chat with: refresh.
   useEffect(() => {
-    const fetchConversations = async () => {
-      if (!user?._id) return;
-      try {
-        const res = await api.get(`/chat/conversations/${user._id}`);
-        const map = {};
-        res.data.forEach((conv) => {
-          const other = conv.participants.find((p) => p._id !== user._id);
-          if (other) map[other._id] = conv._id;
-        });
-        setConversationsByUser(map);
-      } catch (err) {
-        console.error("Error fetching conversations", err);
-      }
-    };
+    if (!socket) return;
+    socket.on("new_notification", loadMatches);
+    return () => socket.off("new_notification", loadMatches);
+  }, [socket, loadMatches]);
 
-    fetchConversations();
-  }, [user]);
+  const setConnection = (id, connection) =>
+    setMatches((list) => list.map((m) => (m._id === id ? { ...m, connection } : m)));
 
-  if (!user) {
-    return (
-      <div style={{ ...containerStyle, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center" }}>
-        <h2 style={{ fontSize: "2rem", marginBottom: "12px" }}>You need to log in 🔐</h2>
-        <p style={{ opacity: 0.8, marginBottom: "20px" }}>Already registered? Continue to your matches.</p>
-        <button
-          onClick={() => window.location.href = "/login"}
-          style={{ padding: "12px 24px", background: "#4f46e5", color: "#fff", border: "none", borderRadius: "12px", fontWeight: "700", cursor: "pointer" }}
-        >
-          Go to Login
-        </button>
-      </div>
-    );
-  }
+  const connect = async (match) => {
+    setPending((p) => ({ ...p, [match._id]: true }));
+    setCardErrors((e) => ({ ...e, [match._id]: "" }));
+    try {
+      await api.post("/requests", { toUser: match._id });
+      setConnection(match._id, { status: "sent" });
+    } catch (err) {
+      setCardErrors((e) => ({ ...e, [match._id]: errorMessage(err, "Couldn't send the request.") }));
+      if (err.response?.status === 409) loadMatches();
+    } finally {
+      setPending((p) => ({ ...p, [match._id]: false }));
+    }
+  };
+
+  const handleLogout = () => {
+    logout();
+    navigate("/login", { replace: true });
+  };
+
+  const availability = user?.availability;
 
   return (
     <div style={containerStyle}>
-      <div style={topGradient} />
-
       <div style={{ maxWidth: "1100px", margin: "0 auto", position: "relative", zIndex: 1 }}>
         <div style={headerCard}>
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <div style={profilePill}>{(user?.name || "U").split(" ").map(n=>n[0]).slice(0,2).join("")}</div>
-            <div>
-              <div style={{ fontSize: 18, fontWeight: 800, color: "#f8fafc" }}>{user?.name || "You"}</div>
-              <div style={{ fontSize: 13, color: "#9ca3af" }}>{user?.availability || "Looking for collaborators"}</div>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
+            <div style={profilePill}>{initials(user?.name)}</div>
+            <div style={{ minWidth: 0 }}>
+              <div style={headerName}>{user?.name || "You"}</div>
+              <div style={{ fontSize: 13, color: "#9ca3af", textTransform: "capitalize" }}>
+                {availability || "Looking for collaborators"}
+              </div>
             </div>
           </div>
 
-          {/* IN-APP NOTIFICATION BELL AND LOGOUT */}
-          <div style={{ display: "flex", alignItems: "center", gap: "24px" }}>
-            <NotificationBell socket={socket} />
-            <button
-              onClick={() => {
-                localStorage.removeItem("user");
-                localStorage.removeItem("token");
-                window.location.href = "/login";
-              }}
-              style={logoutButtonStyle}
-            >
-              Logout
+          <div style={{ display: "flex", alignItems: "center", gap: "12px", flexShrink: 0 }}>
+            <NotificationBell />
+            <button type="button" onClick={handleLogout} style={logoutButtonStyle}>
+              Log out
             </button>
           </div>
         </div>
 
-        <header style={{ marginBottom: "50px", display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+        <header style={{ marginBottom: "40px" }}>
           <motion.div initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }}>
             <div style={statusBadge}>
-              <span style={pulseDot}></span> IDEA · CODE · PARTICIPATE
+              <span style={pulseDot} /> IDEA · CODE · PARTICIPATE
             </div>
-            <h1 style={titleStyle}>{getAvailabilityGreeting(user?.availability)}</h1>
-            <p style={subtitleStyle}>Matches curated for your {user?.availability || "collaboration"} goals.</p>
+            <h1 style={titleStyle}>{GREETINGS[availability] || "Hi collaborators 👋"}</h1>
+            <p style={subtitleStyle}>Matches curated for your {availability || "collaboration"} goals.</p>
           </motion.div>
         </header>
 
         {loading ? (
-          <div style={{ color: "#9ca3af", fontWeight: "600" }}>Fetching data...</div>
+          <div style={{ color: "#9ca3af", fontWeight: 600 }}>Finding your matches…</div>
+        ) : loadError ? (
+          <div style={emptyCard}>
+            <p style={{ marginBottom: 14 }}>{loadError}</p>
+            <button type="button" onClick={() => { setLoading(true); loadMatches(); }} style={actionButtonStyle}>
+              Try again
+            </button>
+          </div>
+        ) : matches.length === 0 ? (
+          <div style={emptyCard}>
+            <h2 style={{ fontSize: 20, marginBottom: 8, color: "#f8fafc" }}>No matches yet</h2>
+            <p style={{ color: "#94a3b8", maxWidth: 460 }}>
+              A match is someone in the {availability || "same"} pool who has a skill you're looking for and
+              is looking for one of yours. Check back as more people join.
+            </p>
+          </div>
         ) : (
           <div style={gridStyle}>
             <AnimatePresence>
@@ -125,56 +138,62 @@ function Matches({ socket }) {
                   key={m._id}
                   initial={{ opacity: 0, scale: 0.95 }}
                   animate={{ opacity: 1, scale: 1 }}
-                  transition={{ delay: i * 0.05 }}
-                  whileHover={{ borderColor: "rgba(148,163,184,0.18)" }}
+                  transition={{ delay: Math.min(i, 10) * 0.05 }}
                   style={cardStyle}
                 >
                   <div style={cardHeaderAlt}>
-                    <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-                      <div style={avatarCircle}>{m.name.split(" ").map(n=>n[0]).slice(0,2).join("")}</div>
-                      <div>
+                    <div style={{ display: "flex", gap: 12, alignItems: "center", minWidth: 0 }}>
+                      <div style={avatarCircle}>{initials(m.name)}</div>
+                      <div style={{ minWidth: 0 }}>
                         <h3 style={nameStyle}>{m.name}</h3>
-                        <div style={matchScore}><FaFire /> {85 + Math.floor(Math.random() * 14)}% Compatibility</div>
+                        <div style={matchScore} title="How well your skills and theirs cover what each of you is looking for">
+                          <FaFire /> {m.compatibility}% compatibility
+                        </div>
                       </div>
                     </div>
-                    <div style={{ fontSize: 12, color: "#94a3b8" }}>{m.portfolio?.github ? "Open to collaboration" : "Available"}</div>
                   </div>
 
                   <div style={skillBox}>
-                    <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "12px", color: "#64748b", fontSize: "11px", fontWeight: "700", letterSpacing: "1px" }}>
+                    <div style={skillLabel}>
                       <FaTerminal /> CORE STACK
                     </div>
                     <div style={skillContainerStyle}>
-                      {m.skills.map((skill, idx) => (
-                        <span key={idx} style={pillStyle}>{skill}</span>
+                      {m.skills.map((skill) => (
+                        <span key={skill} style={pillStyle}>
+                          {skill}
+                        </span>
                       ))}
                     </div>
                   </div>
 
                   <div style={footerStyle}>
                     <div style={socialGroupStyle}>
-                      {m.portfolio?.github && <SocialIcon icon={<FaGithub />} url={m.portfolio.github} />}
-                      {m.portfolio?.linkedin && <SocialIcon icon={<FaLinkedin />} url={m.portfolio.linkedin} color="#0a66c2" />}
-                      {m.portfolio?.codingProfile && <SocialIcon icon={<FaCode />} url={m.portfolio.codingProfile} color="#10b981" />}
+                      {m.portfolio?.github && <SocialIcon icon={<FaGithub />} url={m.portfolio.github} label="GitHub" />}
+                      {m.portfolio?.linkedin && (
+                        <SocialIcon icon={<FaLinkedin />} url={m.portfolio.linkedin} color="#0a66c2" label="LinkedIn" />
+                      )}
+                      {(m.portfolio?.codingProfile || m.portfolio?.leetcode) && (
+                        <SocialIcon
+                          icon={<FaCode />}
+                          url={m.portfolio.codingProfile || m.portfolio.leetcode}
+                          color="#10b981"
+                          label="Coding profile"
+                        />
+                      )}
                     </div>
 
-                    {conversationsByUser[m._id] ? (
-                      <a href={`/chat/${conversationsByUser[m._id]}`} style={{ textDecoration: "none" }}>
-                        <button style={chatButton}><FaCommentDots style={{ marginRight: 8 }} />Chat</button>
-                      </a>
-                    ) : (
-                      <button
-                        disabled={sentRequests.includes(m._id)}
-                        onClick={async () => {
-                          await api.post("/requests", { fromUser: user._id, toUser: m._id });
-                          setSentRequests([...sentRequests, m._id]);
-                        }}
-                        style={sentRequests.includes(m._id) ? sentButtonStyle : actionButtonStyle}
-                      >
-                        {sentRequests.includes(m._id) ? <MdCheckCircle /> : <><span style={{marginRight: '4px'}}>Connect</span> <MdChevronRight /></>}
-                      </button>
-                    )}
+                    <ConnectionAction
+                      match={m}
+                      busy={Boolean(pending[m._id])}
+                      onConnect={() => connect(m)}
+                    />
                   </div>
+
+                  {cardErrors[m._id] && (
+                    <p role="alert" style={cardError}>
+                      {cardErrors[m._id]}
+                    </p>
+                  )}
                 </motion.div>
               ))}
             </AnimatePresence>
@@ -185,35 +204,70 @@ function Matches({ socket }) {
   );
 }
 
-/** MODERN UI STYLES **/
-const containerStyle = { minHeight: "100vh", padding: "80px 40px", backgroundColor: "#0b0d0f", backgroundImage: "radial-gradient(at 0% 0%, rgba(255,255,255,0.02) 0, transparent 30%)", color: "#eef2f6", fontFamily: "'Inter', system-ui, sans-serif" };
-const topGradient = { position: "fixed", left: 0, right: 0, height: 200, background: "linear-gradient(90deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01))", filter: "blur(40px)", pointerEvents: "none", zIndex: 0 };
-const headerCard = { display: "flex", justifyContent: "space-between", alignItems: "center", background: "linear-gradient(180deg, rgba(255,255,255,0.015), rgba(255,255,255,0.01))", padding: "14px 20px", borderRadius: 14, marginBottom: 22, border: "1px solid rgba(255,255,255,0.04)" };
-const profilePill = { width: 48, height: 48, borderRadius: 12, display: "flex", alignItems: "center", justifyContent: "center", background: "linear-gradient(135deg,#157a43,#34d399)", color: "#061117", fontWeight: 800 };
-const avatarCircle = { width: 50, height: 50, borderRadius: 12, background: "#1f2933", color: "#e6edf3", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800 };
-const cardHeaderAlt = { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 };
-const chatButton = { padding: "8px 14px", background: "linear-gradient(90deg,#86efac,#34d399)", color: "#042014", border: "none", borderRadius: 10, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center" };
-const statusBadge = { display: "inline-flex", alignItems: "center", gap: "8px", background: "rgba(34,197,94,0.06)", padding: "6px 12px", borderRadius: "20px", fontSize: "10px", fontWeight: "800", letterSpacing: "1px", color: "#065f46", border: "1px solid rgba(34,197,94,0.12)", marginBottom: "16px" };
-const pulseDot = { height: "6px", width: "6px", backgroundColor: "#10b981", borderRadius: "50%", boxShadow: "0 0 8px rgba(16,185,129,0.9)" };
-const titleStyle = { fontSize: "2.8rem", fontWeight: "800", marginBottom: "12px", letterSpacing: "-1px" };
-const subtitleStyle = { color: "#9ae6b4", fontSize: "1.1rem", maxWidth: "500px" };
-const gridStyle = { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: "24px" };
-const cardStyle = { background: "#0f172a", border: "1px solid rgba(255, 255, 255, 0.05)", borderRadius: "20px", padding: "24px", display: "flex", flexDirection: "column", justifyContent: "space-between", transition: "border-color 0.3s ease" };
-const nameStyle = { fontSize: "1.25rem", fontWeight: "700", color: "#fff" };
-const matchScore = { fontSize: "12px", color: "#86efac", fontWeight: "600", marginTop: "4px", display: "flex", alignItems: "center", gap: "4px" };
-const skillBox = { background: "rgba(34,197,94,0.02)", padding: "16px", borderRadius: "12px", marginBottom: "24px" };
-const skillContainerStyle = { display: "flex", flexWrap: "wrap", gap: "6px" };
-const pillStyle = { background: "rgba(34,197,94,0.04)", border: "1px solid rgba(34,197,94,0.06)", padding: "4px 10px", borderRadius: "6px", fontSize: "11px", fontWeight: "600", color: "#cbd5e1" };
-const footerStyle = { display: "flex", justifyContent: "space-between", alignItems: "center" };
-const actionButtonStyle = { padding: "8px 18px", background: "#e6edf3", color: "#0b1220", border: "none", borderRadius: "10px", fontWeight: "700", fontSize: "13px", cursor: "pointer", display: "flex", alignItems: "center", transition: "0.12s" };
-const sentButtonStyle = { padding: "8px 18px", background: "rgba(34,197,94,0.08)", color: "#065f46", border: "1px solid rgba(34,197,94,0.12)", borderRadius: "10px", fontSize: "16px", cursor: "default" };
-const socialGroupStyle = { display: "flex", gap: "12px" };
-const logoutButtonStyle = { background: "rgba(255,255,255,0.06)", color: "#e5e7eb", border: "1px solid rgba(255,255,255,0.1)", padding: "8px 16px", borderRadius: "10px", fontSize: "13px", fontWeight: "600", cursor: "pointer" };
+function ConnectionAction({ match, busy, onConnect }) {
+  const { status, conversationId, token } = match.connection || {};
 
-const SocialIcon = ({ icon, url, color = "#475569" }) => (
-  <a href={url} target="_blank" rel="noreferrer" style={{ color, fontSize: "1.1rem" }}>
+  if (status === "connected") {
+    return (
+      <Link to={`/chat/${conversationId}`} style={{ ...chatButton, textDecoration: "none" }}>
+        <FaCommentDots style={{ marginRight: 8 }} />
+        Chat
+      </Link>
+    );
+  }
+  if (status === "received") {
+    return (
+      <Link to={`/request/${token}`} style={{ ...actionButtonStyle, textDecoration: "none" }}>
+        Respond <MdChevronRight />
+      </Link>
+    );
+  }
+  if (status === "sent") {
+    return (
+      <span style={sentButtonStyle}>
+        <MdCheckCircle /> Requested
+      </span>
+    );
+  }
+  return (
+    <button type="button" disabled={busy} onClick={onConnect} style={actionButtonStyle}>
+      {busy ? "Sending…" : <>Connect <MdChevronRight /></>}
+    </button>
+  );
+}
+
+const SocialIcon = ({ icon, url, label, color = "#94a3b8" }) => (
+  <a href={url} target="_blank" rel="noreferrer noopener" aria-label={label} title={label} style={{ color, fontSize: "1.15rem", display: "flex" }}>
     {icon}
   </a>
 );
+
+/** STYLES **/
+const containerStyle = { minHeight: "100vh", padding: "clamp(20px, 6vw, 72px) clamp(16px, 4vw, 40px)", backgroundColor: "#0b0d0f", backgroundImage: "radial-gradient(at 0% 0%, rgba(99,102,241,0.06) 0, transparent 40%)", color: "#eef2f6" };
+const headerCard = { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, background: "rgba(255,255,255,0.02)", padding: "12px 16px", borderRadius: 14, marginBottom: 28, border: "1px solid rgba(255,255,255,0.06)" };
+const headerName = { fontSize: 17, fontWeight: 800, color: "#f8fafc", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" };
+const profilePill = { width: 44, height: 44, flexShrink: 0, borderRadius: 12, display: "flex", alignItems: "center", justifyContent: "center", background: "linear-gradient(135deg,#157a43,#34d399)", color: "#061117", fontWeight: 800 };
+const avatarCircle = { width: 48, height: 48, flexShrink: 0, borderRadius: 12, background: "#1f2933", color: "#e6edf3", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800 };
+const cardHeaderAlt = { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 };
+const chatButton = { padding: "8px 14px", background: "linear-gradient(90deg,#86efac,#34d399)", color: "#042014", border: "none", borderRadius: 10, fontWeight: 700, fontSize: 13, display: "flex", alignItems: "center" };
+const statusBadge = { display: "inline-flex", alignItems: "center", gap: "8px", background: "rgba(34,197,94,0.08)", padding: "6px 12px", borderRadius: "20px", fontSize: "10px", fontWeight: 800, letterSpacing: "1px", color: "#6ee7b7", border: "1px solid rgba(34,197,94,0.18)", marginBottom: "16px" };
+const pulseDot = { height: "6px", width: "6px", backgroundColor: "#10b981", borderRadius: "50%", boxShadow: "0 0 8px rgba(16,185,129,0.9)" };
+const titleStyle = { fontSize: "clamp(1.8rem, 5vw, 2.8rem)", fontWeight: 800, marginBottom: "12px", letterSpacing: "-1px", lineHeight: 1.15, color: "#f8fafc" };
+const subtitleStyle = { color: "#9ae6b4", fontSize: "1.05rem", maxWidth: "500px" };
+const gridStyle = { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(320px, 100%), 1fr))", gap: "20px" };
+const cardStyle = { background: "#0f172a", border: "1px solid rgba(255, 255, 255, 0.06)", borderRadius: "20px", padding: "22px", display: "flex", flexDirection: "column", justifyContent: "space-between" };
+const emptyCard = { ...cardStyle, padding: "28px", color: "#e5e7eb", alignItems: "flex-start" };
+const nameStyle = { fontSize: "1.2rem", fontWeight: 700, color: "#fff", margin: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+const matchScore = { fontSize: "12px", color: "#86efac", fontWeight: 600, marginTop: "4px", display: "flex", alignItems: "center", gap: "4px" };
+const skillBox = { background: "rgba(34,197,94,0.03)", padding: "14px", borderRadius: "12px", marginBottom: "20px" };
+const skillLabel = { display: "flex", alignItems: "center", gap: "6px", marginBottom: "10px", color: "#64748b", fontSize: "11px", fontWeight: 700, letterSpacing: "1px" };
+const skillContainerStyle = { display: "flex", flexWrap: "wrap", gap: "6px" };
+const pillStyle = { background: "rgba(34,197,94,0.06)", border: "1px solid rgba(34,197,94,0.12)", padding: "4px 10px", borderRadius: "6px", fontSize: "12px", fontWeight: 600, color: "#cbd5e1" };
+const footerStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 };
+const actionButtonStyle = { padding: "8px 16px", background: "#e6edf3", color: "#0b1220", border: "none", borderRadius: "10px", fontWeight: 700, fontSize: "13px", display: "flex", alignItems: "center", gap: 2 };
+const sentButtonStyle = { padding: "8px 14px", background: "rgba(34,197,94,0.1)", color: "#6ee7b7", border: "1px solid rgba(34,197,94,0.2)", borderRadius: "10px", fontSize: "13px", fontWeight: 600, display: "flex", alignItems: "center", gap: 6 };
+const socialGroupStyle = { display: "flex", gap: "14px" };
+const logoutButtonStyle = { background: "rgba(255,255,255,0.06)", color: "#e5e7eb", border: "1px solid rgba(255,255,255,0.1)", padding: "8px 14px", borderRadius: "10px", fontSize: "13px", fontWeight: 600, whiteSpace: "nowrap" };
+const cardError = { color: "#f87171", fontSize: "12px", marginTop: 12 };
 
 export default Matches;

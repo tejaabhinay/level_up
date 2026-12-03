@@ -7,6 +7,8 @@ function DnaBackground() {
 
   return (
     <svg
+      aria-hidden="true"
+      focusable="false"
       viewBox="0 0 1000 1400"
       preserveAspectRatio="xMidYMid slice"
       style={{

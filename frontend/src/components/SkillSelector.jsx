@@ -18,17 +18,18 @@ const MOTION_MAP = {
   "communication": "ripple",
 };
 
-function SkillSelector({ skills, selectedSkills, onToggle }) {
+function SkillSelector({ title = "Your skills", skills, selectedSkills, onToggle, animate = true }) {
   return (
-    <div style={{ marginTop: "20px" }}>
+    <div style={{ marginTop: "16px" }}>
       <h4
         style={{
-          fontSize: "13px",
+          fontSize: "14px",
+          fontWeight: 600,
           color: "#c7d2fe",
           marginBottom: "10px",
         }}
       >
-        Your skills
+        {title}
       </h4>
 
       <div
@@ -40,12 +41,13 @@ function SkillSelector({ skills, selectedSkills, onToggle }) {
       >
         {skills.map((skill) => {
           const active = selectedSkills.includes(skill);
-          const motionClass = active ? MOTION_MAP[skill] : "";
+          const motionClass = active && animate ? MOTION_MAP[skill] : "";
 
           return (
             <button
               key={skill}
               type="button"
+              aria-pressed={active}
               onClick={() => onToggle(skill)}
               className={`skill-pill ${motionClass || ""}`}
               style={{

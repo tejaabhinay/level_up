@@ -1,31 +1,24 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
-import io from "socket.io-client";
+import { useEffect, useMemo } from "react";
+import { io } from "socket.io-client";
+import { SocketContext } from "./contexts";
+import { useAuth } from "./hooks";
+import { SOCKET_URL } from "../config";
 
-const SocketContext = createContext();
+// One live connection per login. It follows the token, so logging in starts
+// it and logging out closes it, with no page reload needed.
+export function SocketProvider({ children }) {
+  const { token } = useAuth();
 
-export const useSocket = () => useContext(SocketContext);
-
-export const SocketProvider = ({ children }) => {
-  const [socket, setSocket] = useState(null);
-  const user = JSON.parse(localStorage.getItem("user"));
+  const socket = useMemo(
+    () => (token ? io(SOCKET_URL, { auth: { token }, autoConnect: false }) : null),
+    [token]
+  );
 
   useEffect(() => {
-    if (!user?._id) return;
+    if (!socket) return;
+    socket.connect();
+    return () => socket.disconnect();
+  }, [socket]);
 
-    // Use environment variable for Render, fallback to localhost
-    const BACKEND_URL = import.meta.env.VITE_API_URL?.replace("/api", "") || "http://localhost:5000";
-    
-    const newSocket = io(BACKEND_URL);
-    setSocket(newSocket);
-
-    newSocket.emit("identify", user._id);
-
-    return () => newSocket.disconnect();
-  }, [user?._id]);
-
-  return (
-    <SocketContext.Provider value={socket}>
-      {children}
-    </SocketContext.Provider>
-  );
-};
+  return <SocketContext.Provider value={socket}>{children}</SocketContext.Provider>;
+}

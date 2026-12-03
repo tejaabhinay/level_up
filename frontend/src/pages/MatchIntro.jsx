@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 /**
@@ -11,44 +11,54 @@ import { useNavigate } from "react-router-dom";
  * interference to simulate deep-data processing.
  */
 
+// High-intensity log messages to fill the screen
+const LOGS = [
+  "INITIALIZING_SYNERGY_PROTOCOL...",
+  "ESTABLISHING_ENCRYPTED_TUNNEL...",
+  "FETCHING_USER_SKILL_MATRICES...",
+  "CROSS_REFERENCING_DATABASE_NODES...",
+  "CALCULATING_INTERPERSONAL_VELOCITY...",
+  "ANALYZE: REACT_DEVELOPMENT_COMPATIBILITY",
+  "ANALYZE: UI_UX_DESIGN_SYNERGY",
+  "ANALYZE: BACKEND_ARCHITECTURE_COHESION",
+  "HEURISTIC_SEARCH_ENGAGED...",
+  "LATENCY_CHECK: 14ms (OPTIMAL)",
+  "PACKET_INSPECTION: 100% SECURE",
+  "SYNERGY_COEFFICIENT_TARGET: 1000",
+  "ADJUSTING_NEURAL_WEIGHTS...",
+  "FILTERING_LOW_COHESION_NODES...",
+  "MAPPING_COMMUNICATION_CHANNELS...",
+  "VALIDATING_USER_REPUTATION_STRESSTEST...",
+  "SYNERGY_OVERCLOCK_ACTIVATED",
+  "DATA_STREAM_STABILIZED...",
+  "COMPILING_MATCH_ARRAY...",
+  "FINALIZING_SYNERGY_MAP..."
+  ];
+
+// Particle positions are picked once, when the module loads, so re-renders
+// don't move them around.
+const PARTICLES = Array.from({ length: 30 }, (_, i) => ({
+  left: `${Math.random() * 100}%`,
+  delay: `${Math.random() * 5}s`,
+  duration: `${2 + Math.random() * 3}s`,
+  color: i % 2 === 0 ? "#6366f1" : "#ec4899",
+}));
+
 function MatchIntro() {
   const navigate = useNavigate();
   const [percent, setPercent] = useState(0);
   const [terminalIndex, setTerminalIndex] = useState(0);
   
-  // High-intensity log messages to fill the screen
-  const logs = [
-    "INITIALIZING_SYNERGY_PROTOCOL...",
-    "ESTABLISHING_ENCRYPTED_TUNNEL...",
-    "FETCHING_USER_SKILL_MATRICES...",
-    "CROSS_REFERENCING_DATABASE_NODES...",
-    "CALCULATING_INTERPERSONAL_VELOCITY...",
-    "ANALYZE: REACT_DEVELOPMENT_COMPATIBILITY",
-    "ANALYZE: UI_UX_DESIGN_SYNERGY",
-    "ANALYZE: BACKEND_ARCHITECTURE_COHESION",
-    "HEURISTIC_SEARCH_ENGAGED...",
-    "LATENCY_CHECK: 14ms (OPTIMAL)",
-    "PACKET_INSPECTION: 100% SECURE",
-    "SYNERGY_COEFFICIENT_TARGET: 1000",
-    "ADJUSTING_NEURAL_WEIGHTS...",
-    "FILTERING_LOW_COHESION_NODES...",
-    "MAPPING_COMMUNICATION_CHANNELS...",
-    "VALIDATING_USER_REPUTATION_STRESSTEST...",
-    "SYNERGY_OVERCLOCK_ACTIVATED",
-    "DATA_STREAM_STABILIZED...",
-    "COMPILING_MATCH_ARRAY...",
-    "FINALIZING_SYNERGY_MAP..."
-  ];
 
   useEffect(() => {
-    // Fast counter to reach 1000
+    // Counter climbs to 100% over about 3.5s
     const interval = setInterval(() => {
-      setPercent((prev) => (prev < 1000 ? prev + 7 : 1000));
-    }, 25);
+      setPercent((prev) => (prev < 100 ? prev + 1 : 100));
+    }, 35);
 
     // Terminal log cycling
     const logInterval = setInterval(() => {
-      setTerminalIndex((prev) => (prev + 1) % logs.length);
+      setTerminalIndex((prev) => (prev + 1) % LOGS.length);
     }, 150);
 
     const timer = setTimeout(() => navigate("/matches"), 4000);
@@ -131,6 +141,11 @@ function MatchIntro() {
           100% { transform: translateX(100%); }
         }
 
+        @keyframes whiteFade {
+          from { opacity: 0; }
+          to { opacity: 0.9; }
+        }
+
         @keyframes particleFloat {
           0% { transform: translateY(0) translateX(0); opacity: 0; }
           50% { opacity: 0.8; }
@@ -142,17 +157,15 @@ function MatchIntro() {
       <div style={dataOverlay} />
       <div style={scanline} />
       
-      {/* PARTICLE SYSTEM 
-          Adding manual particles to inflate code and visual complexity
-      */}
+      {/* PARTICLE SYSTEM */}
       <div style={particleContainer}>
-        {[...Array(30)].map((_, i) => (
+        {PARTICLES.map((p, i) => (
           <div key={i} style={{
             ...particleStyle,
-            left: `${Math.random() * 100}%`,
-            animationDelay: `${Math.random() * 5}s`,
-            animationDuration: `${2 + Math.random() * 3}s`,
-            background: i % 2 === 0 ? "#6366f1" : "#ec4899"
+            left: p.left,
+            animationDelay: p.delay,
+            animationDuration: p.duration,
+            background: p.color
           }} />
         ))}
       </div>
@@ -194,13 +207,13 @@ function MatchIntro() {
             </div>
             <div style={terminalBody}>
               <div style={terminalLog}>
-                <span style={prompt}>{">"}</span> {logs[terminalIndex]}
+                <span style={prompt}>{">"}</span> {LOGS[terminalIndex]}
               </div>
               <div style={terminalLogSmall}>
                 {`[SYSTEM] Buffer overflow prevented at node_${percent}`}
               </div>
               <div style={terminalLogSmall}>
-                {`[INTEL] Parallel processing synergy at ${Math.round(percent / 10)}% capacity`}
+                {`[INTEL] Parallel processing synergy at ${percent}% capacity`}
               </div>
               <div style={terminalLogSmall}>
                 {`[WARN] High synergy detected. Stabilizing...`}
@@ -215,7 +228,7 @@ function MatchIntro() {
                 {`[LOG] Mapping skill: 'React' -> 'Node.js' -> 'Cloud'`}
               </div>
               <div style={terminalLogSmall}>
-                {`[LOG] Heuristic confidence level: ${percent/1000}`}
+                {`[LOG] Heuristic confidence level: ${(percent / 100).toFixed(2)}`}
               </div>
             </div>
           </div>
@@ -225,16 +238,16 @@ function MatchIntro() {
         <div style={progressArea}>
             <div style={progressLabel}>OVERCLOCKING_SYNERGY</div>
             <div style={loadingBarContainer}>
-                <div style={{...loadingBarFill, width: `${percent / 10}%`}} />
+                <div style={{...loadingBarFill, width: `${percent}%`}} />
             </div>
             <div style={statusGrid}>
                 <div style={statusItem}>
                     <div style={statusDot} />
-                    CPU: {Math.floor(Math.random() * 20 + 80)}%
+                    CPU: {80 + ((percent * 7) % 20)}%
                 </div>
                 <div style={statusItem}>
                     <div style={{...statusDot, background: '#ec4899'}} />
-                    MEM: {Math.floor(Math.random() * 5 + 90)}%
+                    MEM: {90 + ((percent * 3) % 5)}%
                 </div>
                 <div style={statusItem}>
                     <div style={{...statusDot, background: '#00fff9'}} />
@@ -246,15 +259,13 @@ function MatchIntro() {
       </div>
 
       {/* FINAL WHITE-OUT FLASH */}
-      {percent >= 980 && <div style={finalFlash} />}
+      {percent >= 98 && <div style={finalFlash} />}
 
     </div>
   );
 }
 
-/** * EXHAUSTIVE STYLING OBJECTS 
- * Defined here to maintain clean component structure while hitting line counts.
- */
+/** STYLES */
 
 const containerStyle = {
   height: "100vh",
@@ -523,7 +534,10 @@ const finalFlash = {
     inset: 0,
     background: "#fff",
     zIndex: 1000,
-    animation: "textFlicker 0.1s infinite"
+    opacity: 0,
+    // a single fade, not a strobe: rapid full-screen flashing can trigger
+    // seizures in photosensitive people
+    animation: "whiteFade 0.5s ease-out forwards"
 };
 
 /**

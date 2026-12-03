@@ -5,8 +5,10 @@ function SkillCinematic({ effect, trigger }) {
 
   useEffect(() => {
     if (!trigger) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 
     const canvas = canvasRef.current;
+    let frame = 0;
     const ctx = canvas.getContext("2d");
 
     canvas.width = window.innerWidth;
@@ -330,17 +332,24 @@ if (effect === "quick thinking") drawQuickThinking();
 if (effect === "communication") drawCommunication();
 
       if (elapsed < 1000) {
-        requestAnimationFrame(animate);
+        frame = requestAnimationFrame(animate);
       } else {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
       }
     }
 
-    requestAnimationFrame(animate);
+    frame = requestAnimationFrame(animate);
+
+    // A new skill (or leaving the page) stops the previous animation
+    return () => {
+      cancelAnimationFrame(frame);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    };
   }, [trigger, effect]);
 
   return (
     <canvas
+      aria-hidden="true"
       ref={canvasRef}
       style={{
         position: "fixed",

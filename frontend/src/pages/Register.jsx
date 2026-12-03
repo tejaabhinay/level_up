@@ -1,5 +1,5 @@
-
-import { useState, useEffect } from "react";
+import { useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import SkillSelector from "../components/SkillSelector";
 import AvailabilitySelect from "../components/AvailabilitySelect.jsx";
 import TextInput from "../components/TextInput.jsx";
@@ -7,29 +7,12 @@ import InteractiveBackground from "../components/InteractiveBackground";
 import ComplimentPopup from "../components/ComplimentPopup";
 import SkillCinematic from "../components/SkillCinematic";
 import DnaBackground from "../components/DnaBackground";
-import api from "../api";
-import { useNavigate } from "react-router-dom";
-
-
+import api, { errorMessage } from "../api";
+import { useAuth } from "../context/hooks";
 
 const SKILLS_BY_AVAILABILITY = {
-  hackathon: [
-    "frontend",
-    "backend",
-    "database",
-    "ml",
-    "design",
-    "management",
-    "presentation",
-  ],
-  project: [
-    "frontend",
-    "backend",
-    "database",
-    "ml",
-    "design",
-    "management",
-  ],
+  hackathon: ["frontend", "backend", "database", "ml", "design", "management", "presentation"],
+  project: ["frontend", "backend", "database", "ml", "design", "management"],
   research: [
     "literature review",
     "paper reading",
@@ -40,55 +23,10 @@ const SKILLS_BY_AVAILABILITY = {
     "scientific writing",
     "domain knowledge",
   ],
-  quiz: [
-    "logical reasoning",
-    "concept clarity",
-    "quick thinking",
-    "communication",
-  ],
+  quiz: ["logical reasoning", "concept clarity", "quick thinking", "communication"],
 };
 
-function Register() {
-const navigate = useNavigate();
-const [cinematic, setCinematic] = useState(null);
-const [showCompliment, setShowCompliment] = useState(false);
-const [complimentText, setComplimentText] = useState("");
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [skills, setSkills] = useState([]);
-  const [lookingFor, setLookingFor] = useState("");
- const [availability, setAvailability] = useState("");
-
-const [github, setGithub] = useState("");
-const [linkedin, setLinkedin] = useState("");
-const [codingProfile, setCodingProfile] = useState("");
-
-  useEffect(() => {
-  setSkills([]);        // clear previous skills
-  setCinematic(null);  // stop any running effect
-}, [availability]);
-
-const toggleSkill = (skill) => {
-  setSkills((prev) => {
-    const updated = prev.includes(skill)
-      ? prev.filter((s) => s !== skill)
-      : [...prev, skill];
-
-    // trigger cinematic only on first select
-    if (!prev.includes(skill)) {
-      setCinematic(skill);
-
-      setTimeout(() => {
-        setCinematic(null);
-      }, 1200);
-    }
-
-    return updated;
-  });
-};
-
-
-const compliments = [
+const COMPLIMENTS = [
   "Great to have you here,",
   "Good to see you,",
   "Welcome — let’s build something real,",
@@ -99,258 +37,274 @@ const compliments = [
   "Let’s find the right team for you,",
 ];
 
+const toggle = (list, item) =>
+  list.includes(item) ? list.filter((s) => s !== item) : [...list, item];
 
-const triggerCompliment = (enteredName) => {
-  if (!enteredName.trim()) return;
+function Register() {
+  const navigate = useNavigate();
+  const { login } = useAuth();
 
-  const random =
-    compliments[Math.floor(Math.random() * compliments.length)];
+  const [cinematic, setCinematic] = useState(null);
+  const [compliment, setCompliment] = useState("");
+  const [greetedName, setGreetedName] = useState("");
+  const cinematicTimer = useRef(0);
+  const complimentTimer = useRef(0);
 
-  setComplimentText(`${random} ${enteredName} 🚀`);
-  setShowCompliment(true);
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [availability, setAvailability] = useState("");
+  const [skills, setSkills] = useState([]);
+  const [lookingFor, setLookingFor] = useState([]);
+  const [github, setGithub] = useState("");
+  const [linkedin, setLinkedin] = useState("");
+  const [codingProfile, setCodingProfile] = useState("");
 
-  setTimeout(() => {
-    setShowCompliment(false);
-  }, 2500);
-};
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
-const handleSubmit = async (e) => {
-  e.preventDefault();
-if (!github || !linkedin) {
-  alert("GitHub and LinkedIn profiles are required");
-  return;
+  const availableSkills = SKILLS_BY_AVAILABILITY[availability] || [];
+
+  // Each event type has its own skill list, so a new choice starts fresh
+  const changeAvailability = (value) => {
+    setAvailability(value);
+    setSkills([]);
+    setLookingFor([]);
+    setCinematic(null);
+  };
+
+  const toggleSkill = (skill) => {
+    const adding = !skills.includes(skill);
+    setSkills(toggle(skills, skill));
+
+    // the little cinematic plays when a skill is picked, not unpicked
+    if (adding) {
+      clearTimeout(cinematicTimer.current);
+      setCinematic(skill);
+      cinematicTimer.current = setTimeout(() => setCinematic(null), 1200);
+    }
+  };
+
+  const greet = () => {
+    const trimmed = name.trim();
+    if (!trimmed || trimmed === greetedName) return;
+    setGreetedName(trimmed);
+
+    const opener = COMPLIMENTS[Math.floor(Math.random() * COMPLIMENTS.length)];
+    setCompliment(`${opener} ${trimmed} 🚀`);
+    clearTimeout(complimentTimer.current);
+    complimentTimer.current = setTimeout(() => setCompliment(""), 2500);
+  };
+
+  const missing = () => {
+    if (!name.trim()) return "Enter your name.";
+    if (!email.trim()) return "Enter your email.";
+    if (password.length < 8) return "Use a password of at least 8 characters.";
+    if (!github.trim() || !linkedin.trim()) return "GitHub and LinkedIn profiles are required.";
+    if (!availability) return "Pick what you're available for.";
+    if (!skills.length) return "Pick at least one of your skills.";
+    if (!lookingFor.length) return "Pick at least one skill you're looking for.";
+    return "";
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    const problem = missing();
+    if (problem) {
+      setError(problem);
+      return;
+    }
+
+    setError("");
+    setBusy(true);
+    try {
+      const res = await api.post("/users/register", {
+        name: name.trim(),
+        email: email.trim(),
+        password,
+        availability,
+        skills,
+        lookingFor,
+        portfolio: {
+          github: github.trim(),
+          linkedin: linkedin.trim(),
+          codingProfile: codingProfile.trim() || undefined,
+        },
+      });
+
+      login(res.data.token, res.data.user);
+      navigate("/intro", { replace: true });
+    } catch (err) {
+      setError(errorMessage(err, "Registration failed. Please try again."));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <ComplimentPopup message={compliment} visible={Boolean(compliment)} />
+      <SkillCinematic effect={cinematic} trigger={cinematic !== null} />
+
+      <InteractiveBackground />
+      <DnaBackground />
+
+      <div style={page}>
+        <div style={card}>
+          <h1 style={title}>LEVEL_UP</h1>
+          <p style={subtitle}>Find teammates whose skills complete yours.</p>
+
+          <form onSubmit={handleSubmit} noValidate>
+            <TextInput
+              label="Name"
+              value={name}
+              placeholder="Enter your name"
+              autoComplete="name"
+              onChange={setName}
+              onBlur={greet}
+            />
+            <TextInput
+              label="Email"
+              type="email"
+              value={email}
+              placeholder="you@example.com"
+              autoComplete="email"
+              onChange={setEmail}
+            />
+            <TextInput
+              label="Password"
+              type="password"
+              value={password}
+              placeholder="At least 8 characters"
+              autoComplete="new-password"
+              onChange={setPassword}
+            />
+            <TextInput
+              label="GitHub profile *"
+              value={github}
+              placeholder="https://github.com/username"
+              inputMode="url"
+              autoComplete="url"
+              onChange={setGithub}
+            />
+            <TextInput
+              label="LinkedIn profile *"
+              value={linkedin}
+              placeholder="https://linkedin.com/in/username"
+              inputMode="url"
+              onChange={setLinkedin}
+            />
+            <TextInput
+              label="Coding profile (optional)"
+              value={codingProfile}
+              placeholder="LeetCode / CodeChef / Coding Ninjas link"
+              inputMode="url"
+              onChange={setCodingProfile}
+            />
+
+            <AvailabilitySelect value={availability} onChange={changeAvailability} />
+
+            {availability ? (
+              <>
+                <SkillSelector
+                  title="Your skills"
+                  skills={availableSkills}
+                  selectedSkills={skills}
+                  onToggle={toggleSkill}
+                />
+                <SkillSelector
+                  title="Looking for"
+                  skills={availableSkills}
+                  selectedSkills={lookingFor}
+                  onToggle={(skill) => setLookingFor(toggle(lookingFor, skill))}
+                  animate={false}
+                />
+              </>
+            ) : (
+              <p style={hint}>Pick an event type to choose your skills and the skills you need.</p>
+            )}
+
+            {error && (
+              <p role="alert" style={errorText}>
+                {error}
+              </p>
+            )}
+
+            <button type="submit" disabled={busy} style={submit}>
+              {busy ? "Creating your account…" : "Register"}
+            </button>
+          </form>
+
+          <p style={footer}>
+            Already registered?{" "}
+            <Link to="/login" style={{ color: "#818cf8", fontWeight: 600 }}>
+              Log in here
+            </Link>
+          </p>
+        </div>
+      </div>
+    </>
+  );
 }
 
-  try {
-   const res = await api.post("/users/register", {
-  name,
-  email,
-  availability, // ✅ ADD THIS LINE
-  skills,
-  lookingFor: lookingFor.split(",").map((s) => s.trim().toLowerCase()),
-  portfolio: {
-    github,
-    linkedin,
-    codingProfile: codingProfile || undefined,
-  },
-});
-
-
-    // Save logged-in user (temporary auth)
-    localStorage.setItem("user", JSON.stringify(res.data));
-
-    // Redirect to matches page
-  navigate("/intro");
-
-  } catch (err) {
-    alert(err.response?.data?.message || "Registration failed");
-  }
+const page = {
+  position: "relative",
+  zIndex: 2,
+  minHeight: "100vh",
+  display: "flex",
+  justifyContent: "center",
+  alignItems: "center",
+  padding: "40px 16px",
+  pointerEvents: "none",
 };
 
-const availableSkills =
-  SKILLS_BY_AVAILABILITY[availability] || [];
-
-return (
-  
-  <>
-    <ComplimentPopup
-      message={complimentText}
-      visible={showCompliment}
-    />
-<SkillCinematic effect={cinematic} trigger={cinematic !== null} />
-
-    <InteractiveBackground />
- <DnaBackground />
-
-    <div
-      style={{
-        minHeight: "100vh",
-        display: "flex",
-        justifyContent: "center",
-        alignItems: "center",
-     background: `
-  radial-gradient(circle at 30% 20%, rgba(88, 101, 242, 0.18), transparent 40%),
-  radial-gradient(circle at 70% 80%, rgba(168, 85, 247, 0.18), transparent 45%),
-  radial-gradient(circle at 50% 50%, rgba(34, 211, 238, 0.12), transparent 50%),
-  linear-gradient(180deg, #020617 0%, #000000 100%)
-`,
-
-        overflow: "hidden",
-      }}
-    >
-<div
-  style={{
-  background: "rgba(15, 23, 42, 0.55)",
-  backdropFilter: "blur(22px)",
-  WebkitBackdropFilter: "blur(22px)",
+const card = {
+  pointerEvents: "auto",
+  // A solid-ish card instead of backdrop blur: blurring a canvas that
+  // animates every frame is expensive and made the page stutter.
+  background: "rgba(15, 23, 42, 0.86)",
   borderRadius: "24px",
-  padding: "40px",
-  width: "420px",
+  padding: "clamp(24px, 5vw, 40px)",
+  width: "min(440px, 100%)",
   color: "#e5e7eb",
   border: "1px solid rgba(255,255,255,0.08)",
-  boxShadow: `
-    0 0 40px rgba(99,102,241,0.25),
-    inset 0 0 0 1px rgba(255,255,255,0.03)
-  `,
-  zIndex: 2,
-}
-}
->
+  boxShadow: "0 0 40px rgba(99,102,241,0.25), inset 0 0 0 1px rgba(255,255,255,0.03)",
+};
 
-      <h2
-  style={{
-    textAlign: "center",
-    color: "#e0e7ff",
-    letterSpacing: "2px",
-    fontWeight: "600",
-    marginBottom: "24px",
-  }}
->
-  LEVEL_UP
-</h2>
+const title = {
+  textAlign: "center",
+  color: "#e0e7ff",
+  letterSpacing: "3px",
+  fontWeight: 700,
+  fontSize: "26px",
+};
 
+const subtitle = {
+  textAlign: "center",
+  color: "#94a3b8",
+  fontSize: "14px",
+  margin: "6px 0 24px",
+};
 
+const hint = { fontSize: "13px", color: "#94a3b8", marginTop: "4px" };
 
-        <form onSubmit={handleSubmit}>
- <TextInput
-  label="Name"
-  value={name}
-  placeholder="Enter your name"
-  onChange={setName}
-  onBlur={() => {
-    console.log("BLUR FIRED:", name);
-    triggerCompliment(name);
-  }}
-/>
+const errorText = { color: "#f87171", fontSize: "13px", marginTop: "16px" };
 
+const submit = {
+  width: "100%",
+  padding: "12px",
+  background: "#4f46e5",
+  color: "#fff",
+  border: "none",
+  borderRadius: "10px",
+  fontWeight: 600,
+  marginTop: "20px",
+};
 
-
-          <TextInput
-            label="Email"
-            type="email"
-            value={email}
-            placeholder="Enter your email"
-            onChange={setEmail}
-          />
-<TextInput
-  label="GitHub Profile *"
-  value={github}
-  placeholder="https://github.com/username"
-  onChange={setGithub}
-/>
-
-<TextInput
-  label="LinkedIn Profile *"
-  value={linkedin}
-  placeholder="https://linkedin.com/in/username"
-  onChange={setLinkedin}
-/>
-
-<TextInput
-  label="Coding Profile (optional)"
-  value={codingProfile}
-  placeholder="LeetCode / CodeChef / CodingNinjas link"
-  onChange={setCodingProfile}
-/>
-<AvailabilitySelect
-  value={availability}
-  onChange={setAvailability}
-/>
-
-{availability && (
-  <>
-    <h4 style={{ marginTop: "16px" }}>Your skills</h4>
-
-    <SkillSelector
-      skills={availableSkills}
-      selectedSkills={skills}
-      onToggle={toggleSkill}
-    />
-  </>
-)}
-
-
-
-          <div style={{ marginTop: "10px" }}>
-            <h4 style={{ color: "#c7d2fe", marginBottom: "8px" }}>Looking for</h4>
-            <div
-              style={{
-                background: "rgba(255,255,255,0.10)",
-                borderRadius: "12px",
-                boxShadow: "0 4px 24px 0 rgba(0,0,0,0.15)",
-                backdropFilter: "blur(8px)",
-                padding: "6px 14px",
-                border: "1.5px solid rgba(255,255,255,0.18)",
-                display: "flex",
-                alignItems: "center",
-              }}
-            >
-              <span style={{ marginRight: "8px", color: "#818cf8", fontSize: "1.2em" }}>
-                <svg width="20" height="20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M8.5 2.75a5.75 5.75 0 1 1 0 11.5 5.75 5.75 0 0 1 0-11.5Zm0 1.5a4.25 4.25 0 1 0 0 8.5 4.25 4.25 0 0 0 0-8.5Zm7.03 11.22a.75.75 0 0 1 1.06 1.06l-2.25 2.25a.75.75 0 0 1-1.06-1.06l2.25-2.25Z" fill="currentColor"/></svg>
-              </span>
-              <input
-                placeholder="e.g. backend"
-                value={lookingFor}
-                onChange={(e) => setLookingFor(e.target.value)}
-                style={{
-                  width: "100%",
-                  padding: "10px 12px",
-                  borderRadius: "8px",
-                  border: "none",
-                  background: "rgba(30,41,59,0.7)",
-                  color: "#e5e7eb",
-                  fontSize: "1rem",
-                  outline: "none",
-                  boxShadow: "0 2px 8px 0 rgba(0,0,0,0.10)",
-                  transition: "background 0.2s, color 0.2s",
-                }}
-              />
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            style={{
-              width: "100%",
-              padding: "10px",
-              background: "#4f46e5",
-              color: "#fff",
-              border: "none",
-              borderRadius: "5px",
-              cursor: "pointer",
-              marginTop: "15px",
-            }}
-          >
-            Register
-          </button>
-        </form>
-        <p
-  style={{
-    marginTop: "20px",
-    fontSize: "14px",
-    opacity: 0.85,
-    textAlign: "center",
-  }}
->
-  Already registered?{" "}
-  <span
-    onClick={() => navigate("/login")}
-    style={{
-      color: "#6366f1",
-      cursor: "pointer",
-      fontWeight: 500,
-    }}
-  >
-    Login here
-  </span>
-</p>
-
-      </div>
-    </div>
-  </>
-);
-
-
-}
+const footer = {
+  marginTop: "20px",
+  fontSize: "14px",
+  opacity: 0.85,
+  textAlign: "center",
+};
 
 export default Register;

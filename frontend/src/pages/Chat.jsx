@@ -1,143 +1,193 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, Link } from "react-router-dom";
-import api from "../api";
-import { useSocket } from "../context/SocketContext"; // Required for real-time sync
 import { MdDone, MdDoneAll } from "react-icons/md";
 import { FaArrowLeft } from "react-icons/fa";
+import api, { errorMessage } from "../api";
+import { useAuth, useSocket } from "../context/hooks";
+
+const senderId = (message) => message.sender?._id ?? message.sender;
+
+// Messages can arrive twice (the API reply and the live echo): keep one.
+const addMessage = (list, message) =>
+  list.some((m) => m._id === message._id) ? list : [...list, message];
 
 function Chat() {
   const { conversationId } = useParams();
-  const user = JSON.parse(localStorage.getItem("user"));
-  const socket = useSocket(); // Retrieve the shared socket connection
+  const { user } = useAuth();
+  const socket = useSocket();
+
   const [messages, setMessages] = useState([]);
   const [conversation, setConversation] = useState(null);
+  const [loadError, setLoadError] = useState("");
   const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState("");
   const bottomRef = useRef(null);
 
+  const myId = user?._id;
+
+  // History, straight from the API: it does not wait for the live connection
   useEffect(() => {
-    if (!conversationId || !socket) return;
-
-    // 1. Join the unique room for this conversation
-    socket.emit("joinConversation", conversationId);
-
-    // 2. Initial fetch of conversation details and history
-    const fetchChatData = async () => {
-      try {
-        const [convRes, msgRes] = await Promise.all([
-          api.get(`/chat/conversation/${conversationId}`),
-          api.get(`/chat/messages/${conversationId}`)
-        ]);
+    let cancelled = false;
+    Promise.all([
+      api.get(`/chat/conversation/${conversationId}`),
+      api.get(`/chat/messages/${conversationId}`),
+    ])
+      .then(([convRes, msgRes]) => {
+        if (cancelled) return;
         setConversation(convRes.data);
         setMessages(msgRes.data);
-      } catch (err) {
-        console.error("Failed to load chat data", err);
+        setLoadError("");
+      })
+      .catch((err) => {
+        if (!cancelled) setLoadError(errorMessage(err, "Couldn't open this chat."));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId]);
+
+  // Live updates
+  useEffect(() => {
+    if (!socket) return;
+
+    const join = () => socket.emit("joinConversation", conversationId);
+    const onMessage = (message) => {
+      if (String(message.conversation) === conversationId) {
+        setMessages((list) => addMessage(list, message));
       }
     };
-    fetchChatData();
+    const onSeen = ({ conversationId: id, messageIds }) => {
+      if (id !== conversationId) return;
+      setMessages((list) => list.map((m) => (messageIds.includes(m._id) ? { ...m, seen: true } : m)));
+    };
 
-    // 3. Setup real-time listeners
-    socket.on("receiveMessage", (message) => {
-      // Ensure the message belongs to the current conversation room
-      if (message.conversation === conversationId) {
-        setMessages((prev) => [...prev, message]);
-      }
-    });
+    if (socket.connected) join();
+    socket.on("connect", join); // rejoin after a reconnect
+    socket.on("receiveMessage", onMessage);
+    socket.on("messageSeen", onSeen);
 
-    socket.on("messageSeen", ({ messageIds }) => {
-      setMessages((prev) =>
-        prev.map((m) => (messageIds.includes(m._id) ? { ...m, seen: true } : m))
-      );
-    });
-
-    // Cleanup listeners when leaving the chat or changing conversations
     return () => {
-      socket.off("receiveMessage");
-      socket.off("messageSeen");
+      socket.emit("leaveConversation", conversationId);
+      socket.off("connect", join);
+      socket.off("receiveMessage", onMessage);
+      socket.off("messageSeen", onSeen);
     };
   }, [conversationId, socket]);
 
-  // Auto-scroll to bottom when new messages arrive
+  // Scroll to the newest message
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages.length]);
 
-  // Mark messages as seen when the window is active or opened
+  // Tell the other person their messages were read
+  const unseenFromThem = useMemo(
+    () => messages.filter((m) => senderId(m) !== myId && !m.seen).length,
+    [messages, myId]
+  );
   useEffect(() => {
-    if (!conversationId || !user?._id) return;
-    const markSeen = async () => {
-      try {
-        await api.patch(`/chat/messages/${conversationId}/seen`, { userId: user._id });
-      } catch (err) {
-        console.error("Error marking seen", err);
-      }
-    };
-    markSeen();
-  }, [conversationId, messages.length, user?._id]);
+    if (!unseenFromThem) return;
+    api.patch(`/chat/messages/${conversationId}/seen`).catch(() => {});
+  }, [conversationId, unseenFromThem]);
 
-  const send = async () => {
-    if (!input.trim() || !socket) return;
+  const send = async (e) => {
+    e.preventDefault();
+    const content = input.trim();
+    if (!content || sending) return;
 
+    setSending(true);
+    setSendError("");
     try {
-      const res = await api.post(`/chat/messages`, {
-        conversationId,
-        senderId: user._id,
-        content: input,
-      });
-
-      const newMessage = res.data;
-      // Update local state for the sender immediately
-      setMessages((prev) => [...prev, newMessage]);
-      
-      // Emit to socket so the recipient receives it in real-time
-      socket.emit("sendMessage", { conversationId, message: newMessage });
+      const res = await api.post("/chat/messages", { conversationId, content });
+      setMessages((list) => addMessage(list, res.data));
       setInput("");
     } catch (err) {
-      console.error("Failed to send message", err);
+      // the typed text stays in the box so nothing is lost
+      setSendError(errorMessage(err, "Message not sent. Try again."));
+    } finally {
+      setSending(false);
     }
   };
 
-  const otherName = conversation?.participants?.find((p) => p._id !== user._id)?.name || "Chat";
+  const other = conversation?.participants?.find((p) => p._id !== myId);
+  const otherName = other?.name || "Chat";
+  const initials = otherName
+    .split(" ")
+    .filter(Boolean)
+    .map((n) => n[0])
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
+
+  if (loadError) {
+    return (
+      <div style={chatPage}>
+        <div style={{ ...chatHeader, flexDirection: "column", alignItems: "flex-start", gap: 12 }}>
+          <p style={{ color: "#e5e7eb" }}>{loadError}</p>
+          <Link to="/matches" style={{ color: "#818cf8", fontWeight: 600 }}>
+            Back to your matches
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={chatPage}>
       <div style={chatHeader}>
-        <Link to="/matches" style={backLink}><FaArrowLeft /></Link>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <div style={headerAvatar}>{otherName.split(" ").map((n) => n[0]).slice(0, 2).join("")}</div>
-          <div>
-            <div style={{ fontWeight: 800, color: "#fff" }}>{otherName}</div>
-            <div style={{ fontSize: 12, color: "#34d399" }}>Online</div>
+        <Link to="/matches" style={backLink} aria-label="Back to matches">
+          <FaArrowLeft />
+        </Link>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
+          <div style={headerAvatar}>{initials || "…"}</div>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontWeight: 800, color: "#fff", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {otherName}
+            </div>
+            {other?.skills?.length > 0 && (
+              <div style={{ fontSize: 12, color: "#94a3b8", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {other.skills.join(" · ")}
+              </div>
+            )}
           </div>
         </div>
       </div>
 
-      <div style={{ marginTop: 18, maxWidth: "820px", width: "100%" }}>
-        <div style={messageContainer}>
+      <div style={{ marginTop: 16, maxWidth: 820, width: "100%" }}>
+        <div style={messageContainer} aria-live="polite">
+          {conversation && messages.length === 0 && (
+            <p style={{ color: "#64748b", textAlign: "center", marginTop: 40 }}>
+              You're connected. Say hi and plan your next build!
+            </p>
+          )}
+
           {messages.map((m) => {
-            const isMine = m.sender._id === user._id || m.sender === user._id;
+            const isMine = senderId(m) === myId;
             const time = new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
             return (
               <div key={m._id} style={{ display: "flex", justifyContent: isMine ? "flex-end" : "flex-start", marginBottom: 12 }}>
-                {!isMine && (
-                  <div style={smallAvatar}>
-                    {otherName.split(" ").map((n) => n[0]).slice(0, 1)}
-                  </div>
-                )}
+                {!isMine && <div style={smallAvatar}>{initials.slice(0, 1)}</div>}
                 <div style={{ maxWidth: "78%", display: "flex", flexDirection: "column", alignItems: isMine ? "flex-end" : "flex-start" }}>
-                  <div style={{ 
-                    background: isMine ? "linear-gradient(90deg,#4f46e5,#6366f1)" : "#1e293b", 
-                    padding: "10px 16px", 
-                    borderRadius: isMine ? "16px 16px 2px 16px" : "16px 16px 16px 2px", 
-                    color: "#fff", 
-                    boxShadow: "0 4px 12px rgba(0,0,0,0.1)" 
-                  }}>
+                  <div
+                    style={{
+                      background: isMine ? "linear-gradient(90deg,#4f46e5,#6366f1)" : "#1e293b",
+                      padding: "10px 16px",
+                      borderRadius: isMine ? "16px 16px 2px 16px" : "16px 16px 16px 2px",
+                      color: "#fff",
+                      whiteSpace: "pre-wrap",
+                      overflowWrap: "anywhere",
+                    }}
+                  >
                     {m.content}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4, fontSize: 10, color: "#94a3b8" }}>
                     {time}
-                    {isMine && (
-                      m.seen ? <MdDoneAll style={{ color: "#34d399" }} /> : <MdDone />
-                    )}
+                    {isMine &&
+                      (m.seen ? (
+                        <MdDoneAll style={{ color: "#34d399" }} aria-label="Seen" />
+                      ) : (
+                        <MdDone aria-label="Sent" />
+                      ))}
                   </div>
                 </div>
               </div>
@@ -146,16 +196,28 @@ function Chat() {
           <div ref={bottomRef} />
         </div>
 
-        <div style={composer}>
-          <input 
-            value={input} 
-            onChange={(e) => setInput(e.target.value)} 
-            placeholder="Type a message..." 
-            style={composerInput} 
-            onKeyDown={(e) => { if (e.key === "Enter") send(); }} 
+        <form style={composer} onSubmit={send}>
+          <label htmlFor="chat-input" className="visually-hidden">
+            Message
+          </label>
+          <input
+            id="chat-input"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Type a message…"
+            autoComplete="off"
+            maxLength={2000}
+            style={composerInput}
           />
-          <button onClick={send} style={composerButton}>Send</button>
-        </div>
+          <button type="submit" disabled={!input.trim() || sending} style={composerButton}>
+            {sending ? "…" : "Send"}
+          </button>
+        </form>
+        {sendError && (
+          <p role="alert" style={{ color: "#f87171", fontSize: 13, marginTop: 8 }}>
+            {sendError}
+          </p>
+        )}
       </div>
     </div>
   );
@@ -163,7 +225,7 @@ function Chat() {
 
 // STYLES
 const chatPage = {
-  padding: 20,
+  padding: "clamp(12px, 3vw, 20px)",
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
@@ -179,16 +241,16 @@ const chatHeader = {
   gap: 16,
   padding: "12px 20px",
   borderRadius: "16px",
-  background: "rgba(15, 23, 42, 0.8)",
-  backdropFilter: "blur(12px)",
+  background: "rgba(15, 23, 42, 0.9)",
   border: "1px solid rgba(255,255,255,0.05)",
 };
 
-const backLink = { color: "#94a3b8", fontSize: "20px", textDecoration: "none" };
+const backLink = { color: "#94a3b8", fontSize: "20px", textDecoration: "none", display: "flex" };
 
 const headerAvatar = {
   width: 44,
   height: 44,
+  flexShrink: 0,
   borderRadius: "12px",
   background: "linear-gradient(135deg,#4f46e5,#6366f1)",
   color: "#fff",
@@ -196,22 +258,23 @@ const headerAvatar = {
   alignItems: "center",
   justifyContent: "center",
   fontWeight: 800,
-  fontSize: "18px"
+  fontSize: "18px",
 };
 
 const messageContainer = {
   padding: "20px",
   borderRadius: "16px",
   background: "rgba(15, 23, 42, 0.4)",
-  minHeight: "65vh",
-  maxHeight: "65vh",
+  height: "calc(100vh - 220px)",
+  minHeight: 280,
   overflowY: "auto",
-  border: "1px solid rgba(255,255,255,0.03)"
+  border: "1px solid rgba(255,255,255,0.03)",
 };
 
 const smallAvatar = {
   width: 32,
   height: 32,
+  flexShrink: 0,
   borderRadius: "50%",
   background: "#334155",
   color: "#e2e8f0",
@@ -220,7 +283,7 @@ const smallAvatar = {
   justifyContent: "center",
   marginRight: 8,
   fontSize: "12px",
-  fontWeight: "bold"
+  fontWeight: "bold",
 };
 
 const composer = {
@@ -228,18 +291,17 @@ const composer = {
   gap: 12,
   marginTop: 16,
   width: "100%",
-  maxWidth: 820,
 };
 
 const composerInput = {
   flex: 1,
+  minWidth: 0,
   padding: "14px 18px",
   borderRadius: "12px",
   background: "#0f172a",
   color: "#fff",
   border: "1px solid rgba(255,255,255,0.1)",
-  outline: "none",
-  fontSize: "15px"
+  fontSize: "15px",
 };
 
 const composerButton = {
@@ -248,9 +310,7 @@ const composerButton = {
   background: "#4f46e5",
   color: "#fff",
   border: "none",
-  cursor: "pointer",
-  fontWeight: "700",
-  transition: "0.2s"
+  fontWeight: 700,
 };
 
 export default Chat;

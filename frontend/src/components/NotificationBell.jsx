@@ -1,85 +1,101 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { FaBell } from "react-icons/fa";
 import { useNavigate } from "react-router-dom";
 import api from "../api";
+import { useSocket } from "../context/hooks";
 
-function NotificationBell({ socket }) {
-  const [notifications, setNotifications] = useState([]);
-  const [showDropdown, setShowDropdown] = useState(false);
-  const user = JSON.parse(localStorage.getItem("user"));
+function NotificationBell() {
+  const socket = useSocket();
   const navigate = useNavigate();
+  const [notifications, setNotifications] = useState([]);
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef(null);
 
+  // Pending requests already waiting in the database
   useEffect(() => {
-    if (!user?._id) return;
-
-    // 1. Fetch existing pending requests from database to populate bell on load
-    const fetchInitialRequests = async () => {
-      try {
-        const res = await api.get(`/requests/incoming/${user._id}`);
-        // Format backend data to match the notification structure
-        const formatted = res.data.map(req => ({
+    let cancelled = false;
+    api
+      .get("/requests/incoming")
+      .then((res) => {
+        if (cancelled) return;
+        const pending = res.data.map((req) => ({
           id: req._id,
-          title: "Team Request",
+          title: "Team request",
           body: `${req.fromUser.name} wants to collaborate.`,
-          url: `/request/${req.token}`
+          url: `/request/${req.token}`,
         }));
-        setNotifications(formatted);
-      } catch (err) {
-        console.error("Error fetching initial notifications", err);
-      }
-    };
-    fetchInitialRequests();
-
-    // 2. Listen for real-time notifications via Socket.io
-    if (socket) {
-      socket.on("new_notification", (data) => {
-        // Add new notification to the top of the list
-        setNotifications((prev) => [data, ...prev]);
-      });
-    }
-
+        setNotifications((current) => mergeById(current, pending));
+      })
+      .catch(() => {});
     return () => {
-      if (socket) socket.off("new_notification");
+      cancelled = true;
     };
-  }, [socket, user?._id]);
+  }, []);
 
-  const handleNotificationClick = (url) => {
-    setShowDropdown(false);
-    navigate(url);
+  // New ones, live
+  useEffect(() => {
+    if (!socket) return;
+    const add = (data) => setNotifications((current) => mergeById([data], current));
+    socket.on("new_notification", add);
+    return () => socket.off("new_notification", add);
+  }, [socket]);
+
+  // Close on outside click or Escape
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e) => {
+      if (!rootRef.current?.contains(e.target)) setOpen(false);
+    };
+    const onKey = (e) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const toggle = () => {
+    setOpen((v) => !v);
+    // Browsers only allow the permission prompt after a click
+    if ("Notification" in window && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
   };
 
-  return (
-    <div style={{ position: "relative", zIndex: 1000 }}>
-      <div 
-        onClick={() => setShowDropdown(!showDropdown)} 
-        style={{ cursor: "pointer", padding: "8px", position: "relative", display: "flex", alignItems: "center" }}
-      >
-        <FaBell size={22} color={notifications.length > 0 ? "#818cf8" : "#94a3b8"} />
-        {notifications.length > 0 && (
-          <span style={badgeStyle}>{notifications.length}</span>
-        )}
-      </div>
+  const openNotification = (notification) => {
+    setOpen(false);
+    setNotifications((current) => current.filter((n) => n.id !== notification.id));
+    if (notification.url) navigate(notification.url);
+  };
 
-      {showDropdown && (
+  const count = notifications.length;
+
+  return (
+    <div ref={rootRef} style={{ position: "relative", zIndex: 1000 }}>
+      <button
+        type="button"
+        onClick={toggle}
+        aria-label={count ? `Notifications, ${count} new` : "Notifications"}
+        aria-expanded={open}
+        style={bellButton}
+      >
+        <FaBell size={20} color={count ? "#818cf8" : "#94a3b8"} />
+        {count > 0 && <span style={badgeStyle}>{count > 9 ? "9+" : count}</span>}
+      </button>
+
+      {open && (
         <div style={dropdownStyle}>
-          <div style={{ padding: "12px", borderBottom: "1px solid rgba(255,255,255,0.1)", fontWeight: "bold", fontSize: "14px" }}>
-            Notifications
-          </div>
+          <div style={dropdownHeader}>Notifications</div>
           <div style={{ maxHeight: "300px", overflowY: "auto" }}>
-            {notifications.length === 0 ? (
+            {count === 0 ? (
               <div style={{ ...itemStyle, cursor: "default", opacity: 0.6 }}>No new requests</div>
             ) : (
-              notifications.map((notif, idx) => (
-                <div 
-                  key={idx} 
-                  style={itemStyle} 
-                  onClick={() => handleNotificationClick(notif.url)}
-                  onMouseOver={(e) => e.currentTarget.style.background = "rgba(255,255,255,0.05)"}
-                  onMouseOut={(e) => e.currentTarget.style.background = "transparent"}
-                >
-                  <div style={{ fontSize: "13px", fontWeight: "600", color: "#fff" }}>{notif.title}</div>
-                  <div style={{ fontSize: "12px", opacity: 0.8, marginTop: "2px" }}>{notif.body}</div>
-                </div>
+              notifications.map((n) => (
+                <button key={n.id} type="button" className="notif-item" style={itemStyle} onClick={() => openNotification(n)}>
+                  <div style={{ fontSize: "13px", fontWeight: 600, color: "#fff" }}>{n.title}</div>
+                  <div style={{ fontSize: "12px", opacity: 0.8, marginTop: "2px" }}>{n.body}</div>
+                </button>
               ))
             )}
           </div>
@@ -89,42 +105,75 @@ function NotificationBell({ socket }) {
   );
 }
 
+function mergeById(first, second) {
+  const seen = new Set();
+  return [...first, ...second].filter((n) => {
+    const key = n.id || n.url;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+const bellButton = {
+  position: "relative",
+  display: "flex",
+  alignItems: "center",
+  padding: "8px",
+  background: "transparent",
+  border: "none",
+  borderRadius: "10px",
+};
+
 const badgeStyle = {
   position: "absolute",
-  top: "4px",
-  right: "4px",
+  top: "2px",
+  right: "0px",
+  minWidth: "18px",
+  height: "18px",
+  padding: "0 4px",
   background: "#ef4444",
   color: "#fff",
-  borderRadius: "50%",
-  width: "16px",
-  height: "16px",
+  borderRadius: "999px",
   fontSize: "10px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   fontWeight: "bold",
-  border: "2px solid #0b0d0f"
+  border: "2px solid #0b0d0f",
 };
 
 const dropdownStyle = {
   position: "absolute",
   top: "100%",
   right: 0,
-  width: "260px",
+  width: "min(280px, calc(100vw - 32px))",
   background: "#1e293b",
   borderRadius: "12px",
   border: "1px solid rgba(255,255,255,0.1)",
   boxShadow: "0 10px 25px rgba(0,0,0,0.5)",
   marginTop: "12px",
   color: "#e2e8f0",
-  textAlign: "left"
+  textAlign: "left",
+  overflow: "hidden",
+};
+
+const dropdownHeader = {
+  padding: "12px",
+  borderBottom: "1px solid rgba(255,255,255,0.1)",
+  fontWeight: "bold",
+  fontSize: "14px",
 };
 
 const itemStyle = {
+  display: "block",
+  width: "100%",
   padding: "12px",
-  cursor: "pointer",
+  textAlign: "left",
+  color: "inherit",
+  background: "transparent",
+  border: "none",
   borderBottom: "1px solid rgba(255,255,255,0.05)",
-  transition: "background 0.2s"
 };
 
 export default NotificationBell;

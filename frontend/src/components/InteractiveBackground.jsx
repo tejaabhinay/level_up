@@ -14,6 +14,8 @@ function InteractiveBackground() {
     const canvas = canvasRef.current;
     const ctx = canvas.getContext("2d");
     let animationFrameId;
+    // With reduced motion the stars are drawn once and stay put
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     const CONFIG = {
       particleCount: 100,
@@ -35,6 +37,7 @@ function InteractiveBackground() {
     const resize = () => {
       canvas.width = window.innerWidth;
       canvas.height = window.innerHeight;
+      if (still && particles.length) animate();
     };
 
     // Helper function to draw a star
@@ -192,7 +195,7 @@ function InteractiveBackground() {
         if (ripples[i].alpha <= 0) ripples.splice(i, 1);
       }
 
-      animationFrameId = requestAnimationFrame(animate);
+      if (!still) animationFrameId = requestAnimationFrame(animate);
     };
 
     const handleMove = (e) => { 
@@ -202,8 +205,11 @@ function InteractiveBackground() {
     };
     const handleDown = () => {
       mouse.current.isDown = true;
+      if (still) return;
       ripples.push(new Ripple(mouse.current.x, mouse.current.y));
-      for (let i = 0; i < CONFIG.burstCount; i++) {
+      // cap the burst so rapid clicking can't pile up thousands of stars
+      const room = Math.max(0, CONFIG.maxParticles - particles.length);
+      for (let i = 0; i < Math.min(CONFIG.burstCount, room); i++) {
         particles.push(new Particle(mouse.current.x, mouse.current.y, false));
       }
     };
@@ -229,6 +235,7 @@ function InteractiveBackground() {
 
   return (
     <canvas
+      aria-hidden="true"
       ref={canvasRef}
       style={{
         position: "fixed",
