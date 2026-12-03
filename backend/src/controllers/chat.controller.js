@@ -1,121 +1,120 @@
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
-const User = require("../models/user");
+const { isObjectId } = require("../utils/validate");
 
-// @desc    Get conversations for a user
-// @route   GET /api/chat/conversations/:userId
+// A conversation, only if the logged-in user takes part in it.
+const findOwnConversation = (conversationId, userId) => {
+  if (!isObjectId(conversationId)) return null;
+  return Conversation.findOne({ _id: conversationId, participants: userId });
+};
+
+const notFound = (res) =>
+  res.status(404).json({ message: "Chat not found." });
+
+// @desc    Conversations of the logged-in user
+// @route   GET /api/chat/conversations
 const getConversations = async (req, res) => {
-  try {
-    const { userId } = req.params;
+  const conversations = await Conversation.find({ participants: req.userId })
+    .sort({ updatedAt: -1 })
+    .populate("participants", "name");
 
-    const conversations = await Conversation.find({
-      participants: userId,
-    })
-      .populate("participants", "name")
-      .populate("request");
-
-    res.json(conversations);
-  } catch (error) {
-    console.error("Get conversations error:", error);
-    res.status(500).json({ message: "Server error" });
-  }
+  res.json(conversations);
 };
 
-// @desc    Get messages for a conversation
-// @route   GET /api/chat/messages/:conversationId
-const getMessages = async (req, res) => {
-  try {
-    const { conversationId } = req.params;
-
-    const messages = await Message.find({
-      conversation: conversationId,
-    })
-      .populate("sender", "name")
-      .sort({ createdAt: 1 });
-
-    res.json(messages);
-  } catch (error) {
-    console.error("Get messages error:", error);
-    res.status(500).json({ message: "Server error" });
-  }
-};
-
-// @desc    Send a message
-// @route   POST /api/chat/messages
-const sendMessage = async (req, res) => {
-  try {
-    const { conversationId, senderId, content } = req.body;
-
-    const message = await Message.create({
-      conversation: conversationId,
-      sender: senderId,
-      content,
-    });
-
-    const populatedMessage = await Message.findById(message._id).populate(
-      "sender",
-      "name"
-    );
-
-    res.status(201).json(populatedMessage);
-  } catch (error) {
-    console.error("Send message error:", error);
-    res.status(500).json({ message: "Server error" });
-  }
-};
-
-// @desc    Mark messages as seen for a conversation (messages sent to current user)
-// @route   PATCH /api/chat/messages/:conversationId/seen
-const markMessagesSeen = async (req, res) => {
-  try {
-    const { conversationId } = req.params;
-    const { userId } = req.body;
-
-    if (!userId) {
-      return res.status(400).json({ message: "userId required" });
-    }
-
-    const result = await Message.updateMany(
-      { conversation: conversationId, sender: { $ne: userId }, seen: false },
-      { $set: { seen: true } }
-    );
-
-    // fetch ids of updated messages
-    const updated = await Message.find({ conversation: conversationId, sender: { $ne: userId }, seen: true }).select("_id");
-    const messageIds = updated.map((m) => m._id.toString());
-
-    // emit socket event to conversation room if io is available
-    const io = req.app.get("io");
-    if (io) {
-      io.to(conversationId).emit("messageSeen", { conversationId, messageIds, userId });
-    }
-
-    res.json({ message: "marked seen", updatedCount: result.modifiedCount || result.nModified || 0, messageIds });
-  } catch (error) {
-    console.error("Mark seen error:", error);
-    res.status(500).json({ message: "Server error" });
-  }
-};
-
-// @desc    Get conversation details
+// @desc    One conversation
 // @route   GET /api/chat/conversation/:conversationId
 const getConversation = async (req, res) => {
-  try {
-    const { conversationId } = req.params;
+  const conversation = await findOwnConversation(
+    req.params.conversationId,
+    req.userId
+  )?.populate("participants", "name skills portfolio");
 
-    const conversation = await Conversation.findById(conversationId)
-      .populate("participants", "name")
-      .populate("request");
+  if (!conversation) return notFound(res);
+  res.json(conversation);
+};
 
-    if (!conversation) {
-      return res.status(404).json({ message: "Conversation not found" });
-    }
+// @desc    Messages of a conversation, oldest first
+// @route   GET /api/chat/messages/:conversationId
+const getMessages = async (req, res) => {
+  const conversation = await findOwnConversation(
+    req.params.conversationId,
+    req.userId
+  );
+  if (!conversation) return notFound(res);
 
-    res.json(conversation);
-  } catch (error) {
-    console.error("Get conversation error:", error);
-    res.status(500).json({ message: "Server error" });
+  const messages = await Message.find({ conversation: conversation._id })
+    .populate("sender", "name")
+    .sort({ createdAt: 1 });
+
+  res.json(messages);
+};
+
+// @desc    Send a message as the logged-in user
+// @route   POST /api/chat/messages
+const sendMessage = async (req, res) => {
+  const { conversationId } = req.body || {};
+  const content = typeof req.body?.content === "string" ? req.body.content.trim() : "";
+
+  if (!content) {
+    return res.status(400).json({ message: "Message is empty." });
   }
+  if (content.length > 2000) {
+    return res.status(400).json({ message: "Keep messages under 2000 characters." });
+  }
+
+  const conversation = await findOwnConversation(conversationId, req.userId);
+  if (!conversation) return notFound(res);
+
+  const message = await Message.create({
+    conversation: conversation._id,
+    sender: req.userId,
+    content,
+  });
+  await message.populate("sender", "name");
+
+  // Keeps the newest chats on top of the list
+  await Conversation.updateOne(
+    { _id: conversation._id },
+    { $set: { updatedAt: new Date() } }
+  );
+
+  // The server relays the saved message, so nobody can push fake messages
+  // into a room. The sender's own tab ignores it by id.
+  const io = req.app.get("io");
+  if (io) io.to(String(conversation._id)).emit("receiveMessage", message);
+
+  res.status(201).json(message);
+};
+
+// @desc    Mark the other person's messages as seen
+// @route   PATCH /api/chat/messages/:conversationId/seen
+const markMessagesSeen = async (req, res) => {
+  const conversation = await findOwnConversation(
+    req.params.conversationId,
+    req.userId
+  );
+  if (!conversation) return notFound(res);
+
+  const unseen = await Message.find({
+    conversation: conversation._id,
+    sender: { $ne: req.userId },
+    seen: false,
+  }).select("_id");
+
+  const messageIds = unseen.map((m) => String(m._id));
+  if (messageIds.length) {
+    await Message.updateMany({ _id: { $in: messageIds } }, { $set: { seen: true } });
+
+    const io = req.app.get("io");
+    if (io) {
+      io.to(String(conversation._id)).emit("messageSeen", {
+        conversationId: String(conversation._id),
+        messageIds,
+      });
+    }
+  }
+
+  res.json({ updatedCount: messageIds.length, messageIds });
 };
 
 module.exports = {

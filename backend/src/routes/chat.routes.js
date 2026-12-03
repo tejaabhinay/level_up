@@ -6,10 +6,12 @@ const {
   markMessagesSeen,
   getConversation,
 } = require("../controllers/chat.controller");
+const { requireAuth } = require("../middleware/auth");
 
 const router = express.Router();
 
-router.get("/conversations/:userId", getConversations);
+router.use(requireAuth);
+router.get("/conversations", getConversations);
 router.get("/conversation/:conversationId", getConversation);
 router.get("/messages/:conversationId", getMessages);
 router.post("/messages", sendMessage);

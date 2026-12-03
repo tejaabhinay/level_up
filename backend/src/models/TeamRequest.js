@@ -20,15 +20,19 @@ const teamRequestSchema = new mongoose.Schema(
       default: "pending",
     },
     token: {
-  type: String,
-  required: true,
-  unique: true,
-},
-
+      type: String,
+      required: true,
+      unique: true,
+    },
   },
   {
     timestamps: true,
   }
 );
 
-module.exports = mongoose.model("TeamRequest", teamRequestSchema);
+teamRequestSchema.index({ fromUser: 1, toUser: 1, status: 1 });
+teamRequestSchema.index({ toUser: 1, status: 1 });
+
+module.exports =
+  mongoose.models.TeamRequest ||
+  mongoose.model("TeamRequest", teamRequestSchema);

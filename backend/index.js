@@ -1,58 +1,58 @@
 require("dotenv").config();
-const app = require("./src/app");
-const connectDB = require("./src/config/db");
+
+for (const key of ["MONGO_URI", "JWT_SECRET"]) {
+  if (!process.env[key]) {
+    console.error(`Missing ${key}. Copy backend/.env.example to backend/.env and fill it in.`);
+    process.exit(1);
+  }
+}
+
 const { createServer } = require("http");
 const { Server } = require("socket.io");
+const { app, allowedOrigins } = require("./src/app");
+const connectDB = require("./src/config/db");
+const { readToken } = require("./src/middleware/auth");
+const Conversation = require("./src/models/Conversation");
 
 connectDB();
 
 const server = createServer(app);
 const io = new Server(server, {
-  cors: {
-    // Dynamically handle the origin from env or fallback to local dev
-    origin: process.env.FRONTEND_URL || "http://localhost:5173",
-    methods: ["GET", "POST"],
-  },
+  cors: { origin: allowedOrigins, methods: ["GET", "POST"] },
 });
 
-// Map to store userId -> socketId for private notifications
-const userSockets = new Map();
-
-// Expose io and userSockets via app so controllers can access them for global notifications
+// Controllers emit notifications and chat messages through this.
 app.set("io", io);
-app.set("userSockets", userSockets);
+
+// A socket must present the same login token as the API.
+io.use((socket, next) => {
+  const userId = readToken(socket.handshake.auth?.token);
+  if (!userId) return next(new Error("unauthorized"));
+  socket.data.userId = userId;
+  next();
+});
 
 io.on("connection", (socket) => {
-  console.log("User connected:", socket.id);
+  const { userId } = socket.data;
 
-  // Associate the socket with a specific logged-in user for notifications
-  socket.on("identify", (userId) => {
-    userSockets.set(userId, socket.id);
-    console.log(`User ${userId} identified with socket ${socket.id}`);
-  });
+  // One room per user, so every open tab gets that user's notifications.
+  socket.join(`user:${userId}`);
 
-  // Join a specific conversation room for real-time chat sync
-  socket.on("joinConversation", (conversationId) => {
-    socket.join(conversationId);
-    console.log(`User joined conversation room: ${conversationId}`);
-  });
-
-  // Handle sending messages real-time within a room
-  socket.on("sendMessage", (data) => {
-    const { conversationId, message } = data;
-    // Broadcast message to everyone in the room EXCEPT the sender
-    socket.to(conversationId).emit("receiveMessage", message);
-  });
-
-  socket.on("disconnect", () => {
-    // Clean up mapping on disconnect
-    for (let [userId, socketId] of userSockets.entries()) {
-      if (socketId === socket.id) {
-        userSockets.delete(userId);
-        break;
-      }
+  // Only participants may listen to a conversation.
+  socket.on("joinConversation", async (conversationId) => {
+    try {
+      const member = await Conversation.exists({
+        _id: conversationId,
+        participants: userId,
+      });
+      if (member) socket.join(String(conversationId));
+    } catch {
+      // malformed id: ignore
     }
-    console.log("User disconnected:", socket.id);
+  });
+
+  socket.on("leaveConversation", (conversationId) => {
+    socket.leave(String(conversationId));
   });
 });
 
